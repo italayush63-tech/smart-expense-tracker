@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Expense Tracker</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; color: #222; }
+  header { background: #2c3e50; color: #fff; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; }
+  header h3 { margin: 0; }
+  main { max-width: 900px; margin: 20px auto; padding: 0 12px; }
+  .card { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  .card h3 { margin-top: 0; }
+  input, select, button { padding: 8px; margin: 4px 4px 4px 0; border: 1px solid #ccc; border-radius: 5px; font-size: 14px; }
+  button { background: #2c7be5; color: #fff; border: none; cursor: pointer; }
+  button:disabled { background: #aaa; cursor: default; }
+  button.danger { background: #d9534f; }
+  button.secondary { background: #6c757d; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #eee; font-size: 14px; }
+  .ok { color: #2e8b57; } .warning { color: #e69500; } .exceeded { color: #d9534f; }
+  .bar { background: #e9ecef; height: 10px; border-radius: 5px; overflow: hidden; margin-top: 4px; }
+  .bar div { height: 10px; }
+  #msg { min-height: 22px; font-weight: bold; }
+  .hidden { display: none; }
+  .scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+
+<header>
+  <h3>💰 Smart Expense Tracker</h3>
+  <button id="logoutBtn" class="secondary hidden" onclick="logout()">Logout</button>
+</header>
+
+<main>
+  <div id="msg"></div>
+
+  <!-- LOGIN / REGISTER -->
+  <div id="auth">
+    <div class="card">
+      <h3>Login</h3>
+      <input id="lu" placeholder="Username">
+      <input id="lp" type="password" placeholder="Password">
+      <button onclick="login()">Login</button>
+    </div>
+    <div class="card">
+      <h3>Register</h3>
+      <input id="ru" placeholder="Username (no spaces)">
+      <input id="re" type="email" placeholder="Email">
+      <input id="rp" type="password" placeholder="Password (min 8)">
+      <button onclick="register()">Register</button>
+    </div>
+  </div>
+
+  <!-- APP -->
+  <div id="app" class="hidden">
+
+    <div class="card">
+      <h3>Monthly summary</h3>
+      <input id="month" type="month" onchange="loadSummaryAlerts()">
+      <h2 id="total">₹0</h2>
+      <ul id="bycat"></ul>
+    </div>
+
+    <div class="card">
+      <h3>Budget alerts</h3>
+      <div id="alerts"></div>
+      <hr>
+      <select id="bcat"></select>
+      <input id="blimit" type="number" step="0.01" placeholder="Monthly limit">
+      <button onclick="addBudget()">Set budget</button>
+    </div>
+
+    <div class="card">
+      <h3>Add category</h3>
+      <input id="cname" placeholder="e.g. Food">
+      <button onclick="addCategory()">Add</button>
+    </div>
+
+    <div class="card">
+      <h3>Add expense</h3>
+      <input id="etitle" placeholder="Title">
+      <input id="eamount" type="number" step="0.01" placeholder="Amount">
+      <input id="edate" type="date">
+      <select id="ecat"></select>
+      <input id="enote" placeholder="Note (optional)">
+      <button onclick="addExpense()">Add expense</button>
+    </div>
+
+    <div class="card">
+      <h3>Expenses</h3>
+      <select id="fcat"></select>
+      <input id="fsearch" placeholder="Search">
+      <input id="fmin" type="number" placeholder="Min amount">
+      <input id="ffrom" type="date" title="From date">
+      <input id="fto" type="date" title="To date">
+      <select id="fsort">
+        <option value="">Newest first</option>
+        <option value="date">Oldest first</option>
+        <option value="-amount">Highest amount</option>
+        <option value="amount">Lowest amount</option>
+      </select>
+      <button onclick="applyFilters()">Apply</button>
+      <button class="secondary" onclick="clearFilters()">Clear</button>
+
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Date</th><th>Title</th><th>Category</th><th>Amount</th><th></th></tr></thead>
+          <tbody id="etable"></tbody>
+        </table>
+      </div>
+      <button id="prev" class="secondary" onclick="changePage(-1)">Prev</button>
+      <button id="next" class="secondary" onclick="changePage(1)">Next</button>
+      <span id="pageinfo"></span>
+    </div>
+
+  </div>
+</main>
+
+<script>
+const API = "/api";
+let token = localStorage.getItem("token");
+let page = 1;
+const $ = (id) => document.getElementById(id);
+
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function today() {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 10);
+}
+
+function msg(text, good) {
+  $("msg").textContent = text || "";
+  $("msg").style.color = good ? "#2e8b57" : "#d9534f";
+}
+
+function formatError(d) {
+  if (d.detail) return d.detail;
+  return Object.entries(d)
+    .map(([k, v]) => k + ": " + [].concat(v).join(" "))
+    .join(" | ");
+}
+
+// One helper that every request goes through
+async function api(path, method, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const res = await fetch(API + path, {
+    method: method || "GET",
+    headers: headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401 && token) {
+    logout();
+    throw new Error("Session expired. Please log in again.");
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(formatError(data));
+  return data;
+}
+
+// Collect every page of a paginated list
+async function getAll(path) {
+  let out = [], p = 1;
+  while (true) {
+    const d = await api(path + "?page=" + p);
+    out = out.concat(d.results);
+    if (!d.next) break;
+    p++;
+  }
+  return out;
+}
+
+/* ---------- AUTH ---------- */
+async function login() {
+  try {
+    const d = await api("/token/", "POST", { username: $("lu").value, password: $("lp").value });
+    token = d.access;
+    localStorage.setItem("token", token);
+    showApp();
+  } catch (e) { msg(e.message); }
+}
+
+async function register() {
+  try {
+    await api("/register/", "POST", { username: $("ru").value, email: $("re").value, password: $("rp").value });
+    msg("Registered! Now log in above.", true);
+  } catch (e) { msg(e.message); }
+}
+
+function logout() {
+  token = null;
+  localStorage.removeItem("token");
+  $("auth").classList.remove("hidden");
+  $("app").classList.add("hidden");
+  $("logoutBtn").classList.add("hidden");
+}
+
+async function showApp() {
+  $("auth").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  $("logoutBtn").classList.remove("hidden");
+  msg("");
+  $("month").value = today().slice(0, 7);
+  $("edate").value = today();
+  await loadAll();
+}
+
+async function loadAll() {
+  try {
+    await loadCategories();
+    await Promise.all([loadExpenses(), loadSummary(), loadAlerts()]);
+  } catch (e) { msg(e.message); }
+}
+
+/* ---------- CATEGORIES ---------- */
+async function loadCategories() {
+  const cats = await getAll("/categories/");
+  const opts = cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  $("ecat").innerHTML = opts;
+  $("bcat").innerHTML = opts;
+  $("fcat").innerHTML = '<option value="">All categories</option>' + opts;
+}
+
+async function addCategory() {
+  try {
+    await api("/categories/", "POST", { name: $("cname").value });
+    $("cname").value = "";
+    msg("");
+    await loadCategories();
+  } catch (e) { msg(e.message); }
+}
+
+/* ---------- EXPENSES ---------- */
+async function loadExpenses() {
+  const params = new URLSearchParams({ page: page });
+  const filters = { category: "fcat", search: "fsearch", min_amount: "fmin",
+                    date_from: "ffrom", date_to: "fto", ordering: "fsort" };
+  for (const [key, id] of Object.entries(filters)) {
+    if ($(id).value) params.set(key, $(id).value);
+  }
+  let d;
+  try {
+    d = await api("/expenses/?" + params.toString());
+  } catch (e) {
+    if (page > 1) { page--; return loadExpenses(); }
+    throw e;
+  }
+  $("etable").innerHTML = d.results.map((x) =>
+    `<tr><td>${esc(x.date)}</td><td>${esc(x.title)}</td><td>${esc(x.category_name || "-")}</td>` +
+    `<td>₹${esc(x.amount)}</td>` +
+    `<td><button class="danger" onclick="delExpense(${x.id})">Delete</button></td></tr>`
+  ).join("") || '<tr><td colspan="5">No expenses found</td></tr>';
+  $("pageinfo").textContent = "Page " + page + " · " + d.count + " total";
+  $("prev").disabled = !d.previous;
+  $("next").disabled = !d.next;
+}
+
+async function addExpense() {
+  try {
+    await api("/expenses/", "POST", {
+      title: $("etitle").value,
+      amount: $("eamount").value,
+      date: $("edate").value,
+      note: $("enote").value,
+      category: $("ecat").value || null,
+    });
+    $("etitle").value = ""; $("eamount").value = ""; $("enote").value = "";
+    msg("Expense added", true);
+    page = 1;
+    await Promise.all([loadExpenses(), loadSummary(), loadAlerts()]);
+  } catch (e) { msg(e.message); }
+}
+
+async function delExpense(id) {
+  if (!confirm("Delete this expense?")) return;
+  try {
+    await api("/expenses/" + id + "/", "DELETE");
+    msg("");
+    await Promise.all([loadExpenses(), loadSummary(), loadAlerts()]);
+  } catch (e) { msg(e.message); }
+}
+
+function applyFilters() { page = 1; loadExpenses().catch((e) => msg(e.message)); }
+
+function clearFilters() {
+  ["fcat", "fsearch", "fmin", "ffrom", "fto", "fsort"].forEach((id) => ($(id).value = ""));
+  applyFilters();
+}
+
+function changePage(n) { page += n; loadExpenses().catch((e) => msg(e.message)); }
+
+/* ---------- SUMMARY + BUDGETS ---------- */
+async function loadSummary() {
+  const d = await api("/summary/?month=" + $("month").value);
+  $("total").textContent = "₹" + d.total_spent + " spent in " + d.month;
+  $("bycat").innerHTML = d.by_category.map((r) =>
+    `<li>${esc(r.category)}: ₹${esc(r.total)}</li>`).join("") || "<li>No expenses this month</li>";
+}
+
+async function loadAlerts() {
+  const d = await api("/budget-alerts/?month=" + $("month").value);
+  $("alerts").innerHTML = d.budgets.map((b) => {
+    const width = Math.min(b.percent_used, 100);
+    const color = b.status === "exceeded" ? "#d9534f" : b.status === "warning" ? "#e69500" : "#2e8b57";
+    return `<div style="margin-bottom:12px"><b>${esc(b.category)}</b> ` +
+      `<span class="${b.status}">${esc(b.status.toUpperCase())}</span> ` +
+      `₹${esc(b.spent)} of ₹${esc(b.limit)} (${b.percent_used}%)` +
+      `<div class="bar"><div style="width:${width}%;background:${color}"></div></div></div>`;
+  }).join("") || "No budgets set yet.";
+}
+
+function loadSummaryAlerts() {
+  Promise.all([loadSummary(), loadAlerts()]).catch((e) => msg(e.message));
+}
+
+async function addBudget() {
+  try {
+    await api("/budgets/", "POST", { category: $("bcat").value, monthly_limit: $("blimit").value });
+    $("blimit").value = "";
+    msg("Budget saved", true);
+    await loadAlerts();
+  } catch (e) { msg(e.message); }
+}
+
+/* ---------- START ---------- */
+if (token) showApp();
+</script>
+</body>
+</html>
