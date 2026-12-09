@@ -1,5 +1,8 @@
 from django.contrib.auth.models import User
 from rest_framework import generics, viewsets
+from rest_framework.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,6 +18,21 @@ from .filters import ExpenseFilter
 from rest_framework import serializers
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter
+
+class FriendlyTokenObtainPairSerializer(TokenObtainPairSerializer):
+    def validate(self, attrs):
+        try:
+            return super().validate(attrs)
+        except AuthenticationFailed:
+            raise AuthenticationFailed(
+                "Wrong username or password. Use demo / demo12345 to explore, "
+                "or register a new account."
+            )
+
+
+class FriendlyTokenObtainPairView(TokenObtainPairView):
+    serializer_class = FriendlyTokenObtainPairSerializer
+
 
 class RegisterView(generics.CreateAPIView):
     queryset = User.objects.all()
