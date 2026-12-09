@@ -30,4 +30,4 @@ API docs: http://127.0.0.1:8000/api/docs/
 python manage.py test
 
 ## Live demo
-Coming soon
+https://smart-expense-tracker-hazel-psi.vercel.app/
